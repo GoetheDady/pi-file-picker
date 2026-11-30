@@ -18,9 +18,14 @@
  */
 
 import { posix, win32 } from "node:path";
+import { inspect } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type Kind = "files" | "folders";
+const windowsCancelCode = 2;
+const editorControlCharacters = /\p{Cc}/u;
+const eastAsianCharacters = /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
+const pathQuoteSeparator = new RegExp(`\\s|(?=\\p{Punctuation})${eastAsianCharacters.source}|[，．：；！？（）［］｛｝“”‘’…—]`, "u");
 
 /** Escape a path for an AppleScript string literal. */
 const forAppleScript = (s: string) => s.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
@@ -28,41 +33,41 @@ const forAppleScript = (s: string) => s.replaceAll("\\", "\\\\").replaceAll('"',
 /** Escape a path for a PowerShell single-quoted string literal. */
 const forPowerShell = (s: string) => s.replaceAll("'", "''");
 
+/** Build the macOS picker script, ending each path with NUL because file names may contain newlines. */
 const applescript = (what: "file" | "folder", cwd: string) =>
 	[
 		`set fs to choose ${what} with prompt "Pick ${what}s for pi" default location (POSIX file "${forAppleScript(cwd)}") with multiple selections allowed`,
 		'set out to ""',
 		"repeat with f in fs",
-		"  set out to out & POSIX path of f & linefeed",
+		"  set out to out & POSIX path of f & (character id 0)",
 		"end repeat",
 		"return out",
 	].join("\n");
 
-// WinForms needs STA (powershell.exe defaults to STA); UTF-8 output so
-// non-ASCII (Chinese) paths survive the pipe; [char]10 avoids double quotes
-// inside the script; exit 1 = user cancelled.
+/** Build the Windows file picker script with UTF-8 output and a dedicated cancel code. */
 const powershellFiles = (cwd: string) =>
 	[
+		"$ErrorActionPreference = 'Stop'",
 		"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
 		"Add-Type -AssemblyName System.Windows.Forms",
 		"$d = New-Object System.Windows.Forms.OpenFileDialog",
 		"$d.Multiselect = $true",
 		"$d.Title = 'Pick files for pi'",
 		`$d.InitialDirectory = '${forPowerShell(cwd)}'`,
-		"if ($d.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit 1 }",
+		`if ($d.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit ${windowsCancelCode} }`,
 		"Write-Output ($d.FileNames -join [char]10)",
 	].join("\n");
 
-// FolderBrowserDialog is single-select — the .NET folder dialog has no
-// multi-select; the modern IFileDialog would need inline C# COM interop.
+/** Build the single-select Windows folder picker script with the same failure and cancel behavior. */
 const powershellFolders = (cwd: string) =>
 	[
+		"$ErrorActionPreference = 'Stop'",
 		"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
 		"Add-Type -AssemblyName System.Windows.Forms",
 		"$d = New-Object System.Windows.Forms.FolderBrowserDialog",
 		"$d.Description = 'Pick a folder for pi'",
 		`$d.SelectedPath = '${forPowerShell(cwd)}'`,
-		"if ($d.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit 1 }",
+		`if ($d.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit ${windowsCancelCode} }`,
 		"Write-Output $d.SelectedPath",
 	].join("\n");
 
@@ -84,32 +89,38 @@ function pickerFor(kind: Kind, cwd: string): { cmd: string; args: string[] } | n
 }
 
 /**
- * Render absolute paths as `@` references: relative to the cwd when the file
- * lives inside it (matching pi's own `@` completion), absolute otherwise.
- * Paths with spaces get the `@"a b"` form; a path containing `"` cannot be
- * quoted at all — pi has no escape convention — so it goes in raw and the
- * caller warns about it.
+ * Format paths relative to the working directory when possible, absolute otherwise.
+ * Quote whitespace and East Asian punctuation the same way as pi's built-in path completion.
+ * Return unrepresentable paths separately so the caller can warn instead of inserting
+ * references pi would change or misread.
  */
 function toRefs(paths: string[], cwd: string) {
 	// Explicit posix/win32 instead of the default: node:path binds to the real
 	// platform, which would make the Windows branch untestable from macOS CI.
 	const api = process.platform === "win32" ? win32 : posix;
-	const unquotable: string[] = [];
-	const refs = paths.map((absolute) => {
+	const refs: string[] = [];
+	const skipped: string[] = [];
+	for (const absolute of paths) {
 		const rel = api.relative(cwd, absolute);
-		const shown = rel && !rel.startsWith("..") ? rel : absolute;
-		if (!shown.includes(" ") || shown.includes('"')) {
-			if (shown.includes(" ") && shown.includes('"')) unquotable.push(shown);
-			return `@${shown}`;
+		const inside = rel && rel !== ".." && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel);
+		const shown = inside ? rel : absolute;
+		const needsQuotes = pathQuoteSeparator.test(shown);
+		if (editorControlCharacters.test(absolute) || (needsQuotes && shown.includes('"')) || shown.startsWith('"')) {
+			skipped.push(shown);
+		} else {
+			refs.push(needsQuotes ? `@"${shown}"` : `@${shown}`);
 		}
-		return `@"${shown}"`;
-	});
-	return { refs, unquotable };
+	}
+	return { refs, skipped };
 }
 
+/** Register the file and folder commands and platform-specific shortcuts for pi. */
 export default function (pi: ExtensionAPI) {
+	let dialogOpen = false;
+
+	/** Open one dialog at a time in terminal mode and append valid references to the existing draft. */
 	async function pick(ctx: ExtensionContext, kind: Kind) {
-		if (!ctx.hasUI) return;
+		if (!ctx.hasUI || dialogOpen) return;
 		// RPC mode reports hasUI: true, but its getEditorText() always returns ""
 		// (the client owns the editor). Appending is therefore impossible, and
 		// setEditorText() would replace the user's draft with nothing but the refs;
@@ -127,42 +138,43 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify("File picker supports macOS and Windows only", "error");
 			return;
 		}
-		const r = await pi.exec(job.cmd, job.args);
-		if (r.code !== 0) {
-			// Cancel is silent: macOS reports AppleScript error -128 (localised, so
-			// match the code — "User canceled" / "用户取消"), the Windows script exits
-			// 1 with no output. Anything else is a real failure (no GUI session,
-			// permissions, missing WinForms) and must not be swallowed.
-			const stderr = r.stderr.trim();
-			const cancelled = stderr === "" || /-128\b/.test(stderr) || /user cancel/i.test(stderr);
+		let result;
+		dialogOpen = true;
+		try {
+			result = await pi.exec(job.cmd, job.args);
+		} finally {
+			dialogOpen = false;
+		}
+		const windows = process.platform === "win32";
+		if (result.code !== 0 || result.killed) {
+			const stderr = result.stderr.trim();
+			const cancelResult = windows
+				? result.code === windowsCancelCode && stderr === ""
+				: result.code === 1 && /\(-128\)$/.test(stderr);
+			const cancelled = !result.killed && result.stdout === "" && cancelResult;
 			if (!cancelled) {
-				ctx.ui.notify(`File picker failed: ${stderr.split("\n")[0]}`, "error");
+				const detail = stderr.split(/\r?\n/)[0] || (result.killed ? `${job.cmd} was stopped` : `${job.cmd} exited with code ${result.code}`);
+				ctx.ui.notify(`File picker failed: ${detail}`, "error");
 			}
 			return;
 		}
-		const picked = r.stdout
-			.split("\n")
-			// Drop only the CR of PowerShell's CRLF: a path is the whole line, so
-			// trim() would eat a file name's own leading/trailing spaces, which
-			// macOS allows. ponytail: a name containing a newline still splits in
-			// two; NUL-separated output would fix that, no filesystem needs it.
-			.map((line) => line.replace(/\r$/, ""))
-			.filter(Boolean)
-			.map((p) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p)); // macOS folder dialog adds "/"
-		if (picked.length === 0) return;
+		const picked = windows ? result.stdout.split(/\r?\n/) : result.stdout.replace(/\r?\n$/, "").split("\0");
+		if (!windows && picked.pop() !== "") {
+			ctx.ui.notify("File picker failed: incomplete path output from osascript", "error");
+			return;
+		}
+		const paths = picked.filter(Boolean).map((path) => (!windows && path.length > 1 ? path.replace(/\/$/, "") : path));
 
-		const { refs, unquotable } = toRefs(picked, ctx.cwd);
-		// Keep the draft exactly as the user left it and add a separator only where
-		// one is missing. getEditorText() is lines.join("\n"), so a trailing newline
-		// is a line the user actually typed — trimming it away deletes it.
-		const current = ctx.ui.getEditorText();
-		const sep = current && !/\s$/.test(current) ? " " : "";
-		ctx.ui.setEditorText(`${current}${sep}${refs.join(" ")}`);
-		// setEditorText only mutates editor state; notify() is what repaints the TUI.
-		ctx.ui.notify(`Inserted ${refs.length} ${kind === "files" ? "file" : "folder"} reference(s)`, "info");
-		if (unquotable.length > 0) {
+		const { refs, skipped } = toRefs(paths, ctx.cwd);
+		if (refs.length > 0) {
+			const current = ctx.ui.getEditorText();
+			const sep = current && !/\s$/.test(current) ? " " : "";
+			ctx.ui.setEditorText(`${current}${sep}${refs.join(" ")}`);
+			ctx.ui.notify(`Inserted ${refs.length} ${kind === "files" ? "file" : "folder"} reference(s)`, "info");
+		}
+		if (skipped.length > 0) {
 			ctx.ui.notify(
-				`${unquotable.length} path(s) contain both a space and a quote, which @ references cannot express — fix manually: ${unquotable[0]}`,
+				`Skipped ${skipped.length} path(s) that pi cannot represent as @ references: ${inspect(skipped[0])}`,
 				"warning",
 			);
 		}

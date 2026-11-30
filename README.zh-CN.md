@@ -34,7 +34,7 @@ pi install git:github.com/GoetheDady/pi-file-picker
 | `/pickdir` | 弹出文件夹对话框 |
 | `Ctrl+Shift+D`（macOS）/ `Ctrl+Shift+R`（Windows） | 同上 |
 
-选中后会在当前草稿后面追加 `@` 引用：文件在项目内时用相对路径（`@src/a.ts`，与 pi 自带 `@` 补全一致），在项目外时用绝对路径（`@/tmp/other.txt`）；含空格的路径加引号（`@"a b.txt"`）。你写的内容原样保留，只在缺分隔符时补一个空格。取消对话框不会有任何改动。
+选中后会在当前草稿后面追加 `@` 引用：文件在项目内时用相对路径（`@src/a.ts`，与 pi 自带 `@` 补全一致），在项目外时用绝对路径（`@/tmp/other.txt`）；含空格或中文等东亚标点的路径加引号（`@"a b.txt"`、`@"计划，最终版.md"`）。你写的内容原样保留，只在缺分隔符时补一个空格。同一时间只会打开一个选择窗口；取消不会改动草稿。
 
 ### 为什么是这几个键
 
@@ -47,18 +47,17 @@ pi install git:github.com/GoetheDady/pi-file-picker
 ## 要求
 
 - macOS 或 Windows；Linux 上 `/pick`、`/pickdir` 会提示不支持
-- Node ≥ 22
+- Node ≥ 22.19.0
 
 ## 实现说明
 
 - **macOS**：`osascript -e 'choose file with multiple selections allowed'`，选目录用 `choose folder`；目录对话框返回的路径带结尾 `/`，已剥掉
 - **Windows**：PowerShell 调 WinForms `OpenFileDialog`（文件）或 `FolderBrowserDialog`（目录），脚本内把 stdout 切到 UTF-8，非 ASCII（中文）路径不乱码
 - 两个平台的对话框都开在会话的工作目录，而不是上次访问的位置
-- 不依赖任何 npm 依赖，也不经过 shell——`pi.exec` 直接 spawn 进程
-- Windows 的 PowerShell 管道输出是 CRLF，只去掉行尾那个 `\r`。不能整行 `trim()`：路径就是整行，而 macOS 允许文件名以空格结尾，trim 会把它吃掉，引用就指到别的文件上去了
-- 取消对话框是静默的；但真失败（无 GUI 会话、权限被拦、WinForms 不可用）会把底层错误用 `notify(..., "error")` 报出来，不再石沉大海
-- 含空格的路径需要用 `@"a b"` 形式；路径里含双引号时无法套引号（pi 没有转义约定），这类路径会原样插入并用 warning 点名，由你手动修那一条
-- `ctx.ui.setEditorText()` 只改编辑器状态、不触发重绘，所以插入后跟了一句 `ctx.ui.notify()`（`notify → showStatus → ui.requestRender()`），否则要等下次按键才看得到内容
+- 运行时不需要额外的 npm 依赖；`pi.exec` 直接启动对话框程序
+- Windows 的 PowerShell 每行返回一条路径。macOS 使用 NUL（文件名里不允许出现的空字符）分隔路径，因此文件名里的换行不会把一条路径拆成两条。文件名末尾的空格原样保留
+- 取消对话框不会提示；启动或运行失败时，即使系统没提供错误文字，也会提示失败
+- pi 无法正确表示的路径会被跳过并提示，例如名称含制表符、换行，或需要加引号但名称已含双引号。如果没有可插入的路径，草稿保持原样
 
 ## 限制
 
@@ -72,7 +71,7 @@ pi install git:github.com/GoetheDady/pi-file-picker
 npm test
 ```
 
-`test/file-picker.check.mjs` 用假的 pi API 跑十八个场景（两端各自注册的快捷键、两端的文件/目录插入、相对 vs 绝对路径、路径引号、含引号文件名、工作目录在脚本里的转义、结尾斜杠剥离、取消静默 vs 失败上报、不支持平台、无 UI、草稿结尾空白保留、RPC 模式拒绝、文件名结尾空格保留），不需要真实终端或真实对话框；`tsc -p .` 对 `@earendil-works/pi-coding-agent` 的类型做静态检查。CI 在 ubuntu / macos / windows × node 22 / 24 三平台矩阵跑同一套。
+`test/file-picker.check.mjs` 用模拟的 pi 接口检查两端的命令和快捷键、路径格式、取消与失败处理以及草稿保留，不会打开原生对话框。`tsc -p .` 检查扩展是否符合 `@earendil-works/pi-coding-agent` 的接口类型。CI（自动检查）在 Ubuntu、macOS 和 Windows 上分别用 Node 22 和 24 跑同一套测试。
 
 ## License
 
