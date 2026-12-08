@@ -5,11 +5,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-![pi-file-picker dialog](https://raw.githubusercontent.com/GoetheDady/pi-file-picker/main/assets/demo.png)
-
-A [pi](https://github.com/earendil-works/pi) extension that opens the **real system file/folder dialog** (macOS / Windows) and inserts what you pick into the editor as `@path` references.
-
-Why: in a fullscreen terminal the only way in is typing `@` paths by hand, and dragging files out of Finder or Explorer is awkward. This extension opens the native dialog instead — click a file or folder and the references land in your prompt.
+A [pi](https://github.com/earendil-works/pi) extension that lets you click to select files or folders in the system dialog on macOS and Windows, then appends `@path` references without overwriting your draft.
 
 ## Install
 
@@ -17,13 +13,15 @@ Why: in a fullscreen terminal the only way in is typing `@` paths by hand, and d
 pi install npm:pi-file-picker
 ```
 
+Restart pi (or run `/reload`), then run `/pick` and select a file such as `src/a.ts` in your project. `@src/a.ts` is appended to your draft.
+
+![pi-file-picker dialog](assets/demo.png)
+
 Or from GitHub:
 
 ```bash
 pi install git:github.com/GoetheDady/pi-file-picker
 ```
-
-Restart pi afterwards (or run `/reload`).
 
 ## Usage
 

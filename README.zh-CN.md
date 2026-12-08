@@ -5,11 +5,7 @@
 
 [English](README.md) | **简体中文**
 
-![pi-file-picker 对话框](https://raw.githubusercontent.com/GoetheDady/pi-file-picker/main/assets/demo.png)
-
-给 [pi](https://github.com/earendil-works/pi) 加一个**真正的系统文件/文件夹选择窗口**（macOS / Windows）：点选文件或目录，路径自动以 `@path` 的形式插进输入框。
-
-解决什么问题：终端全屏时只能靠 `@` 手动敲文件名，从 Finder / 资源管理器拖文件很别扭。这个扩展直接弹出系统的对话框，鼠标点选即可。
+这个 [pi](https://github.com/earendil-works/pi) 扩展让你在 macOS 和 Windows 的系统对话框中点选文件或目录，并将 `@路径` 追加到当前草稿，不覆盖已有内容。
 
 ## 安装
 
@@ -17,13 +13,15 @@
 pi install npm:pi-file-picker
 ```
 
+重启 pi（或运行 `/reload`），然后输入 `/pick`，选中项目里的文件，例如 `src/a.ts`，草稿末尾就会追加 `@src/a.ts`。
+
+![pi-file-picker 对话框](assets/demo.png)
+
 或从 GitHub 装：
 
 ```bash
 pi install git:github.com/GoetheDady/pi-file-picker
 ```
-
-装完重启 pi（或 `/reload`）。
 
 ## 用法
 
